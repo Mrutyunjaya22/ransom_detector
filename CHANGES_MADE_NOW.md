@@ -2,6 +2,12 @@
 
 This document provides a comprehensive, itemized record of all architectural additions, engineering enhancements, security modules, automated test suites, and documentation created to transform the project from a basic proof-of-concept into an **Enterprise AI-Powered Behavioral Ransomware Detection & SOC Triage Platform (EDR)**.
 
+### 📅 Change Timeline
+- **2026-07-29 (`dca6d69`)**: Multi-stage detection pipeline and initial workflow documentation.
+- **2026-09-11 (`d730e3f`, `95a023f`)**: Phases 1–5 — Active mitigation, WebSockets, streaming scanner, async DB, gRPC agent, canary/IoC defenses, and continuous MLOps.
+- **2026-09-12 (`6a8c830`)**: Minimal presentation-ready React SOC console, `start_demo.bat` / `start_demo.ps1`, and `PANEL_PRESENTATION_GUIDE.md`.
+- **2027-01-01 (`1883d8a`)**: Phase 6 — Live Canary/IoC wiring, `/ws/soc` frontend stream, TP/FP analyst triage UI, full-table DB search, and gRPC/MLOps test hardening.
+
 ---
 
 ## 1. High-Level Summary of What Was Built
@@ -22,7 +28,7 @@ Initial Prototype (Before)               Enterprise EDR Platform (Now)
 
 ## 2. Detailed Phase-by-Phase Changelog
 
-### 🛡️ Phase 1: Active Defense & Backend Hardening
+### 🛡️ Phase 1: Active Defense & Backend Hardening (2026-09-11)
 1. **`backend/mitigation.py` (Created)**:
    - Built the `ProcessMitigator` class.
    - Implemented recursive process tree discovery using `psutil.Process.children(recursive=True)` to track all parent, child, and grandchild processes.
@@ -43,7 +49,7 @@ Initial Prototype (Before)               Enterprise EDR Platform (Now)
 
 ---
 
-### 💾 Phase 2: State & Relational Persistence Layer
+### 💾 Phase 2: State & Relational Persistence Layer (2026-09-11)
 1. **`backend/database.py` (Created)**:
    - Initialized asynchronous SQLAlchemy 2.0 engine (`create_async_engine`) and sessionmaker (`AsyncSessionLocal`).
    - Configured connection URI for local asynchronous SQLite (`sqlite+aiosqlite:///edr_storage.db`) with automatic transparent promotion for PostgreSQL (`postgresql+asyncpg`).
@@ -69,7 +75,7 @@ Initial Prototype (Before)               Enterprise EDR Platform (Now)
 
 ---
 
-### 🌐 Phase 3: Agent-Server Decoupling & gRPC Streaming
+### 🌐 Phase 3: Agent-Server Decoupling & gRPC Streaming (2026-09-11)
 1. **`proto/edr_telemetry.proto` (Created)**:
    - Authored Protocol Buffer contract defining `RegisterAgent`, `SendHeartbeat`, and bidirectional `StreamTelemetry`.
    - Compiled to Python stubs: `proto/edr_telemetry_pb2.py` and `proto/edr_telemetry_pb2_grpc.py`.
@@ -86,7 +92,7 @@ Initial Prototype (Before)               Enterprise EDR Platform (Now)
 
 ---
 
-### 🪤 Phase 4: Proactive Threat Traps & Sensor Hardening
+### 🪤 Phase 4: Proactive Threat Traps & Sensor Hardening (2026-09-11)
 1. **`core/canary.py` (Created)**:
    - Built `CanaryTrapManager` deploying decoy files (`!00_passwords_vault.xlsx`, `!00_confidential_financials.docx`) with SHA-256 baseline hashes.
    - Alphabetical prefixing ensures ransomware encrypts the canaries first.
@@ -107,7 +113,7 @@ Initial Prototype (Before)               Enterprise EDR Platform (Now)
 
 ---
 
-### 🔄 Phase 5: Continuous MLOps Pipeline & Hot-Reloading
+### 🔄 Phase 5: Continuous MLOps Pipeline & Hot-Reloading (2026-09-11)
 1. **`mlops/retrain_pipeline.py` (Created)**:
    - Built continuous training engine combining synthetic baseline distributions with human analyst labels.
    - Evaluates test accuracy, precision, recall, and F1 score.
@@ -177,8 +183,10 @@ All 39 automated tests were created and verified to pass with $100\%$ success (`
    - End-to-end incident lifecycle sequence diagram and detailed feature workflows.
 4. **`DETAILED_SETUP_AND_ARCHITECTURE.md` (Completely Rewritten)**:
    - 5-tier architecture diagram, installation commands, API reference, and terminal running instructions.
-5. **`ransomweb/README.md` (Updated)**:
+5. **`ransomweb/README.md` (Updated — 2026-09-11)**:
    - Technical guide for the React 19 / TanStack Start SOC dashboard.
+6. **`PANEL_PRESENTATION_GUIDE.md` (Created 2026-09-12, Updated 2027-01-01)**:
+   - Step-by-step live panel demo script, Q&A cheat sheet, and Section 6 covering all `2027-01-01` enhancements.
 
 ---
 
@@ -215,14 +223,14 @@ All 39 automated tests were created and verified to pass with $100\%$ success (`
 - `CHANGES_MADE_NOW.md`
 
 ### 🔄 Files Enhanced / Updated:
-- `backend/app.py`: Integrated database lifespan, mounted routers (including `database_router` and `POST /api/security/ioc-scan`), added DB fallbacks, enabled auto-reloading.
-- `backend/pipeline_service.py`: Integrated active mitigation trigger & deduplication on critical risk, Canary bait trap lifecycle, IoC host scanning, background DB persistence, and WebSocket broadcasts.
-- `backend/mlops_router.py`: Hot-reloads both `scan_router.ml_scorer` and active `pipeline_service._engine.ml_scorer` upon retraining.
-- `mlops/retrain_pipeline.py`: Supports incorporating stored feature vectors from analyst feedback records during retraining.
-- `agent/edr_agent.py`: Disabled HTTP proxy interference (`grpc.enable_http_proxy=0`) on gRPC channels.
-- `core/engine.py`: Enhanced `ingest()` to support pre-computed entropy from remote sensors and process metrics.
-- `ransomweb/src/lib/api.ts`, `ransomweb/src/routes/index.tsx`, `ransomweb/src/components/FileScanner.tsx`: Added live WebSocket listener (`/ws/soc`), Proactive Defense Telemetry strip, TP/FP analyst triage buttons, live feature importance chart, and dynamic DB overview metadata.
-- `PANEL_PRESENTATION_GUIDE.md`: Added Section 6 with live demo talking points for today's enhancements.
+- `backend/app.py` *(2026-09-11 & 2027-01-01)*: Integrated database lifespan, mounted routers (including `database_router` and `POST /api/security/ioc-scan`), added DB fallbacks, enabled auto-reloading.
+- `backend/pipeline_service.py` *(2026-09-11 & 2027-01-01)*: Integrated active mitigation trigger & deduplication on critical risk, Canary bait trap lifecycle, IoC host scanning, background DB persistence, and WebSocket broadcasts.
+- `backend/mlops_router.py` *(2026-09-11 & 2027-01-01)*: Hot-reloads both `scan_router.ml_scorer` and active `pipeline_service._engine.ml_scorer` upon retraining.
+- `mlops/retrain_pipeline.py` *(2026-09-11 & 2027-01-01)*: Supports incorporating stored feature vectors from analyst feedback records during retraining.
+- `agent/edr_agent.py` *(2026-09-11 & 2027-01-01)*: Disabled HTTP proxy interference (`grpc.enable_http_proxy=0`) on gRPC channels.
+- `core/engine.py` *(2026-09-11)*: Enhanced `ingest()` to support pre-computed entropy from remote sensors and process metrics.
+- `ransomweb/src/lib/api.ts`, `ransomweb/src/routes/index.tsx`, `ransomweb/src/components/FileScanner.tsx` *(2026-09-12 & 2027-01-01)*: Added live WebSocket listener (`/ws/soc`), Proactive Defense Telemetry strip, TP/FP analyst triage buttons, live feature importance chart, and dynamic DB overview metadata.
+- `PANEL_PRESENTATION_GUIDE.md` *(2026-09-12 & 2027-01-01)*: Created presenter guide and added Section 6 with live demo talking points for `2027-01-01` enhancements.
 - `requirements.txt`: Added `sqlalchemy>=2.0.0`, `aiosqlite`, `grpcio>=1.60.0`, `grpcio-tools>=1.60.0`, and `protobuf>=4.25.0`.
 - `.gitignore`: Standardized UTF-8 rules to exclude `.venv/`, `__pycache__/`, `edr_storage.db`, and build artifacts.
 - `README.md`, `FEATURES_WORKFLOW.md`, `DETAILED_SETUP_AND_ARCHITECTURE.md`, `ransomweb/README.md`.
