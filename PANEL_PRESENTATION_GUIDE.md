@@ -168,4 +168,23 @@ Follow these exact steps when demonstrating to the panel:
 | **MLOps Pipeline** | scikit-learn, joblib, synthetic generator | Automated retraining, hyperparameter verification, model versioning |
 
 ---
+
+## 6. Presentation-Ready Enhancements ("What We Changed & Upgraded")
+
+Use these exact talking points when explaining the latest improvements to the panel:
+
+1. **Live WebSocket Telemetry Stream (`WS LIVE`)**:
+   - Connected the React SOC console directly to `ws://127.0.0.1:8000/ws/soc` (`backend/websocket_manager.py`) so alerts, active mitigation events, file scans, and model promotions push to the dashboard in real time instead of relying solely on HTTP polling.
+2. **Proactive Defense & Containment Strip on the Main Console**:
+   - **Canary Bait Tripwires (`core/canary.py`)**: Automatically deploys SHA-256 decoy files (`!00_passwords_vault.xlsx`, etc.) at the start of every sandbox run, monitors them during event ingestion, and raises critical alerts on tampering.
+   - **Pre-Encryption IoC Auditor (`core/ioc_auditor.py` + `POST /api/security/ioc-scan`)**: Added a live **Run Host Scan** button in the console that audits running processes against 7 MITRE ATT&CK rules (`T1490`, `T1070.001`, `T1489`).
+   - **Active Process Mitigation Telemetry (`backend/mitigation.py`)**: Deduplicated per-PID containment and surfaced live containment banners showing the neutralized PID and execution latency in milliseconds.
+3. **Closed-Loop Analyst Triage & Dynamic MLOps UI**:
+   - Added **TP (Confirm Threat)** and **FP (False Positive)** triage buttons on both live alerts and scanned files, wired to `POST /api/ml/feedback`.
+   - Replaced static placeholder feature weights in the **Model & Engine** tab with live `feature_importance` values from `/api/ml/model/latest`, added live feedback pool counts, and extended `/api/ml/retrain` to hot-reload the active pipeline engine in addition to the file scanner.
+4. **Full-Table Database Search & Test Suite Hardening**:
+   - Fixed `GET /api/database/table/{table_name}?search=...` in `backend/database_router.py` to filter across all rows in SQL rather than only the first page.
+   - Fixed gRPC localhost proxy interference (`grpc.enable_http_proxy=0`) in `agent/edr_agent.py` and `tests/test_grpc_agent.py`, isolated MLOps tests from overwriting production model artifacts, and verified all **39/39** unit/integration tests pass.
+
+---
 *Ready to present! Good luck with your panel presentation!*

@@ -33,6 +33,23 @@ export interface StatusResponse {
       forensicReady: boolean;
     };
   };
+  security?: {
+    canariesArmed: number;
+    canariesTripped: number;
+    trippedDetails: Array<{ path: string; event: string; pid: number; timestamp: number }>;
+    iocRulesCount: number;
+    iocDetectionsCount: number;
+    iocDetections: Array<Record<string, any>>;
+    mitigationsCount: number;
+    lastMitigation: {
+      target_pid: number;
+      trigger_reason: string;
+      risk_score: number;
+      success: boolean;
+      terminated_pids: number[];
+      execution_time_ms: number;
+    } | null;
+  };
 }
 
 export interface AlertItem {
@@ -139,6 +156,7 @@ export interface ModelMetadata {
   artifact_file?: string;
   trained_at: string;
   train_samples: number;
+  feedback_samples_included?: number;
   accuracy: number;
   precision: number;
   recall: number;
@@ -147,6 +165,39 @@ export interface ModelMetadata {
 }
 
 export const fetchModelMetadata = () => get<{ model: ModelMetadata }>("/api/ml/model/latest");
+
+export interface FeedbackRecord {
+  id: string;
+  target_type: string;
+  target_id: string;
+  label: "true_positive" | "false_positive";
+  analyst_name: string;
+  notes: string;
+  submitted_at: number;
+}
+
+export const fetchFeedback = () => get<{ feedback: FeedbackRecord[]; count: number }>("/api/ml/feedback");
+
+export interface IoCScanResult {
+  scannedAt: string;
+  rulesChecked: number;
+  rules: Array<{
+    name: string;
+    mitreId: string;
+    mitreName: string;
+    severity: string;
+    description: string;
+  }>;
+  detectionsCount: number;
+  detections: Array<Record<string, any>>;
+}
+
+export const runIoCScan = () => post<IoCScanResult>("/api/security/ioc-scan", {});
+
+export function getWebSocketUrl(): string {
+  const base = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
+  return `${base.replace(/^http/, "ws")}/ws/soc`;
+}
 
 export const submitAnalystFeedback = (feedback: {
   target_type: "alert" | "incident" | "scan";
@@ -160,3 +211,47 @@ export const triggerRetraining = (nSamples?: number) =>
   post<{ status: string; message: string; metadata: ModelMetadata }>("/api/ml/retrain", {
     n_synthetic_samples: nSamples || 1500,
   });
+
+export interface DatabaseTableMeta {
+  name: string;
+  count: number;
+  columns: Array<{
+    cid: number;
+    name: string;
+    type: string;
+    notnull: boolean;
+    pk: boolean;
+  }>;
+}
+
+export interface DatabaseOverview {
+  status: string;
+  database_file: string;
+  absolute_path: string;
+  engine: string;
+  file_size_bytes: number;
+  total_tables: number;
+  total_records: number;
+  tables: DatabaseTableMeta[];
+}
+
+export interface DatabaseTableData {
+  table: string;
+  total_rows: number;
+  limit: number;
+  offset: number;
+  columns: Array<{
+    cid: number;
+    name: string;
+    type: string;
+    pk: boolean;
+  }>;
+  rows: Array<Record<string, any>>;
+}
+
+export const fetchDatabaseOverview = () => get<DatabaseOverview>("/api/database/overview");
+
+export const fetchDatabaseTable = (tableName: string, search?: string) =>
+  get<DatabaseTableData>(
+    `/api/database/table/${encodeURIComponent(tableName)}${search ? `?search=${encodeURIComponent(search)}` : ""}`
+  );

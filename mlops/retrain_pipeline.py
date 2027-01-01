@@ -128,8 +128,10 @@ class ModelRetrainPipeline:
             feedback_y = []
             for rec in feedback_records:
                 lbl = 1 if rec.get("label") == "true_positive" else 0
-                # Generate a representative feature vector biased by the label
-                if lbl == 1:
+                raw_features = rec.get("features")
+                if isinstance(raw_features, dict) and all(name in raw_features for name in FEATURE_NAMES):
+                    vec = [float(raw_features[name]) for name in FEATURE_NAMES]
+                elif lbl == 1:
                     vec = [7.5, 7.85, 0.95, 4.0, 3.5, 65.0, 1, 300000.0, 45]
                 else:
                     vec = [1.2, 4.1, 0.05, 0.1, 0.0, 15.0, 0, 25000.0, 4]

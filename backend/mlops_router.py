@@ -129,12 +129,16 @@ async def trigger_retraining(req: RetrainRequest):
             n_synthetic=req.n_synthetic_samples or 1500,
         )
 
-        # Hot reload scanner ML Scorer if running in-process
+        # Hot reload scanner ML Scorer and active pipeline engine if running in-process
         try:
             from backend.scan_router import ml_scorer
+            from backend.pipeline_service import pipeline_service
             import pickle
             with open(DEFAULT_MODEL_PATH, "rb") as f:
-                ml_scorer.model = pickle.load(f)
+                new_model = pickle.load(f)
+            ml_scorer.model = new_model
+            if getattr(pipeline_service, "_engine", None) is not None:
+                pipeline_service._engine.ml_scorer.model = new_model
             logger.info("Successfully hot-reloaded MLScorer weights in memory.")
         except Exception as exc:
             logger.warning("Could not hot-reload scanner scorer: %s", exc)

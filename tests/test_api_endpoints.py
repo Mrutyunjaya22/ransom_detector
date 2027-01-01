@@ -123,6 +123,22 @@ class ApiEndpointsTestCase(unittest.TestCase):
         res = self.client.post("/api/run", json={"mode": "invalid_mode"})
         self.assertEqual(res.status_code, 400)
 
+    def test_ioc_scan_endpoint(self):
+        res = self.client.post("/api/security/ioc-scan")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertIn("rulesChecked", data)
+        self.assertGreaterEqual(data["rulesChecked"], 7)
+        self.assertIn("detections", data)
+
+    def test_database_overview_and_search(self):
+        ov = self.client.get("/api/database/overview")
+        if ov.status_code == 200:
+            tbl = self.client.get("/api/database/table/alerts?search=nonexistent_query_xyz_999")
+            self.assertEqual(tbl.status_code, 200)
+            self.assertEqual(tbl.json()["total_rows"], 0)
+            self.assertEqual(len(tbl.json()["rows"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

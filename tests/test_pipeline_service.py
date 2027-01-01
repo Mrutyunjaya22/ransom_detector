@@ -38,6 +38,8 @@ class PipelineServiceTests(unittest.TestCase):
         self.assertGreaterEqual(len(payload["analysis"]["activeStages"]), 5)
         self.assertGreaterEqual(len(payload["analysis"]["evidence"]), 1)
         self.assertGreaterEqual(payload["analysis"]["summary"]["riskScore"], 0.0)
+        self.assertIn("security", payload)
+        self.assertGreaterEqual(payload["security"]["iocRulesCount"], 7)
 
 
 if __name__ == "__main__":

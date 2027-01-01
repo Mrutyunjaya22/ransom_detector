@@ -20,7 +20,10 @@ class GRPCAgentTestCase(unittest.TestCase):
         cls.server = create_grpc_server(host="127.0.0.1", port=cls.test_port)
         cls.server.start()
         time.sleep(0.5)
-        cls.channel = grpc.insecure_channel(f"127.0.0.1:{cls.test_port}")
+        cls.channel = grpc.insecure_channel(
+            f"127.0.0.1:{cls.test_port}",
+            options=[("grpc.enable_http_proxy", 0)],
+        )
         cls.stub = pb_grpc.EDRTelemetryServiceStub(cls.channel)
 
     @classmethod

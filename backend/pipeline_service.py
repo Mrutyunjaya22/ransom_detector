@@ -11,9 +11,11 @@ ROOT = os.path.dirname(os.path.dirname(__file__))
 sys.path.insert(0, ROOT)
 
 from core.alert import AlertManager
+from core.canary import CanaryRecord, CanaryTrapManager
 from core.collector import Collector
 from core.engine import BehavioralEngine
 from core.forensics import generate_incident_report
+from core.ioc_auditor import ioc_auditor
 
 SANDBOX_DIR = os.path.join(ROOT, "test_sandbox")
 MODEL_PATH = os.path.join(ROOT, "models", "rf_classifier.pkl")
@@ -53,13 +55,21 @@ class PipelineService:
         self.scans: list[dict[str, Any]] = []
         self.last_observation: dict[str, Any] = {}
         self.analysis_evidence: list[dict[str, Any]] = []
+        self.canaries_tripped: list[dict[str, Any]] = []
+        self.ioc_detections: list[dict[str, Any]] = []
+        self.mitigations: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self._collector: Collector | None = None
         self._engine: BehavioralEngine | None = None
         self._alert_manager: AlertManager | None = None
+        self._canary_mgr = CanaryTrapManager(
+            base_dir=SANDBOX_DIR,
+            on_tamper_callback=self._on_canary_tampered,
+        )
         self._process: subprocess.Popen | None = None
         self._run_started_at: float | None = None
         self._highest_alert: dict[str, Any] | None = None
+        self._mitigated_pids: set[int] = set()
 
     def _load_reports(self) -> list[dict[str, Any]]:
         os.makedirs(REPORTS_DIR, exist_ok=True)
@@ -245,6 +255,78 @@ class PipelineService:
                     "forensicReady": bool(self._highest_alert or self.reports),
                 },
             },
+            "security": {
+                "canariesArmed": len(self._canary_mgr.canaries),
+                "canariesTripped": len(self.canaries_tripped),
+                "trippedDetails": self.canaries_tripped[:5],
+                "iocRulesCount": len(ioc_auditor.rules),
+                "iocDetectionsCount": len(self.ioc_detections),
+                "iocDetections": self.ioc_detections[:5],
+                "mitigationsCount": len(self.mitigations),
+                "lastMitigation": self.mitigations[0] if self.mitigations else None,
+            },
+        }
+
+    def _on_canary_tampered(self, record: CanaryRecord) -> None:
+        ts = record.tampered_at or time.time()
+        pid = int(record.tampering_pid or 0)
+        entry = {
+            "path": os.path.basename(record.path),
+            "event": record.tamper_event,
+            "pid": pid,
+            "timestamp": ts,
+        }
+        self.canaries_tripped.insert(0, entry)
+        self.canaries_tripped = self.canaries_tripped[:10]
+        alert_dict = {
+            "id": f"ALT-CANARY-{int(ts)}-{pid}",
+            "severity": "critical",
+            "process": self.monitor_process.get("name") or "ransom_simulator.exe",
+            "pid": pid,
+            "score": 1.0,
+            "reasons": [
+                f"Canary bait trap '{os.path.basename(record.path)}' tampered ({record.tamper_event})"
+            ],
+            "createdAt": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
+            "timestamp": ts,
+            "risk_score": 1.0,
+            "rule_score": 1.0,
+            "ml_score": 1.0,
+            "affected_paths": [record.path],
+            "recommended_action": "Immediate process termination via Canary Tripwire",
+        }
+        self.alerts.insert(0, alert_dict)
+        try:
+            from backend.websocket_manager import ws_manager, ChannelType
+            ws_manager.broadcast_sync(ChannelType.ALERTS, "canary_tripped", alert_dict)
+        except Exception:
+            pass
+        try:
+            from backend.repository import edr_repo
+            edr_repo.save_alert_background(alert_dict)
+        except Exception:
+            pass
+
+    def run_ioc_scan(self, auto_mitigate: bool = False) -> dict[str, Any]:
+        """Executes a live host process command-line audit against pre-encryption MITRE IoCs."""
+        detections = ioc_auditor.scan_active_processes(auto_mitigate=auto_mitigate)
+        formatted = [d.to_dict() for d in detections if d.matched]
+        self.ioc_detections = formatted[:10]
+        return {
+            "scannedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "rulesChecked": len(ioc_auditor.rules),
+            "rules": [
+                {
+                    "name": r.name,
+                    "mitreId": r.mitre_attack_id,
+                    "mitreName": r.mitre_attack_name,
+                    "severity": r.severity,
+                    "description": r.description,
+                }
+                for r in ioc_auditor.rules
+            ],
+            "detectionsCount": len(formatted),
+            "detections": formatted,
         }
 
     def get_alerts(self) -> list[dict[str, Any]]:
@@ -371,8 +453,16 @@ class PipelineService:
             self.events_processed = 0
             self.score = 0.0
             self.alerts = []
+            self.canaries_tripped = []
+            self.ioc_detections = []
+            self._mitigated_pids = set()
             self._highest_alert = None
             self._run_started_at = time.time()
+
+            try:
+                self._canary_mgr.deploy_canaries(SANDBOX_DIR)
+            except Exception:
+                pass
 
             self._engine = BehavioralEngine(MODEL_PATH)
             self._alert_manager = AlertManager(threshold=self.threshold)
@@ -412,6 +502,8 @@ class PipelineService:
             self._engine.ingest(event)
             self.events_processed += 1
             pid = self.monitor_process.get("pid")
+            if getattr(event, "path", None):
+                self._canary_mgr.check_integrity(event.path, triggering_pid=pid or None)
             if pid:
                 result = self._engine.risk_score(pid)
                 self.score = result["risk_score"]
@@ -438,7 +530,8 @@ class PipelineService:
                         pass
 
                     # Active Mitigation: immediately freeze and terminate process tree when risk >= 0.85
-                    if alert.risk_score >= 0.85 and pid:
+                    if alert.risk_score >= 0.85 and pid and pid not in self._mitigated_pids:
+                        self._mitigated_pids.add(pid)
                         try:
                             from backend.mitigation import process_mitigator
                             mitigation_res = process_mitigator.terminate_process_tree(
@@ -446,11 +539,14 @@ class PipelineService:
                                 trigger_reason="; ".join(alert.reasons),
                                 risk_score=alert.risk_score,
                             )
+                            mitigation_dict = mitigation_res.to_dict()
+                            self.mitigations.insert(0, mitigation_dict)
+                            self.mitigations = self.mitigations[:10]
                             from backend.websocket_manager import ws_manager, ChannelType
                             ws_manager.broadcast_sync(
                                 ChannelType.MITIGATION,
                                 "mitigation_executed",
-                                mitigation_res.to_dict(),
+                                mitigation_dict,
                             )
                         except Exception:
                             pass
@@ -494,6 +590,10 @@ class PipelineService:
                 self._collector.stop()
             except Exception:
                 pass
+        try:
+            self._canary_mgr.cleanup()
+        except Exception:
+            pass
         self.collector_active = False
         self.stage = "idle"
         self.mode = "idle"

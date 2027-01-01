@@ -1,6 +1,9 @@
 import os
+import shutil
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 from starlette.testclient import TestClient
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
@@ -9,9 +12,39 @@ if ROOT not in sys.path:
 
 from backend.app import app
 from backend.database import init_db
+import backend.mlops_router as mlops_router
+import mlops.retrain_pipeline as retrain_mod
 
 
 class MLOpsPipelineTestCase(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp_models_dir = tempfile.mkdtemp(prefix="edr_mlops_test_")
+        cls._tmp_model_path = os.path.join(cls._tmp_models_dir, "rf_classifier.pkl")
+        cls._tmp_meta_path = os.path.join(cls._tmp_models_dir, "model_metadata.json")
+        src_model = os.path.join(ROOT, "models", "rf_classifier.pkl")
+        if os.path.exists(src_model):
+            shutil.copy2(src_model, cls._tmp_model_path)
+        src_meta = os.path.join(ROOT, "models", "model_metadata.json")
+        if os.path.exists(src_meta):
+            shutil.copy2(src_meta, cls._tmp_meta_path)
+
+        cls._patches = [
+            patch.object(retrain_mod, "MODELS_DIR", cls._tmp_models_dir),
+            patch.object(retrain_mod, "DEFAULT_MODEL_PATH", cls._tmp_model_path),
+            patch.object(retrain_mod, "METADATA_PATH", cls._tmp_meta_path),
+            patch.object(retrain_mod.retrain_pipeline, "models_dir", cls._tmp_models_dir),
+            patch.object(mlops_router, "DEFAULT_MODEL_PATH", cls._tmp_model_path),
+        ]
+        for p in cls._patches:
+            p.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        for p in reversed(cls._patches):
+            p.stop()
+        shutil.rmtree(cls._tmp_models_dir, ignore_errors=True)
+
     async def asyncSetUp(self):
         await init_db()
         self.client = TestClient(app)

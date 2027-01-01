@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Shield,
   ShieldAlert,
@@ -16,6 +16,18 @@ import {
   Play,
   RotateCcw,
   Sparkles,
+  Database,
+  Search,
+  RefreshCw,
+  Download,
+  HardDrive,
+  Table as TableIcon,
+  Radar,
+  Crosshair,
+  ShieldOff,
+  ThumbsUp,
+  ThumbsDown,
+  Wifi,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -38,7 +50,14 @@ import {
   analyzeWithModel,
   fetchModelMetadata,
   triggerRetraining,
+  fetchFeedback,
+  submitAnalystFeedback,
+  runIoCScan,
+  getWebSocketUrl,
+  fetchDatabaseOverview,
+  fetchDatabaseTable,
   type AlertItem,
+  type IoCScanResult,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -64,6 +83,18 @@ const PIPELINE_STAGES = [
   { id: "reporting", label: "Forensics", desc: "Automated mitigation & report" },
 ];
 
+const FEATURE_LABELS: Record<string, string> = {
+  mean_entropy: "Mean Shannon Entropy (bits/byte)",
+  high_entropy_fraction: "High-Entropy File Fraction (>=7.5)",
+  ext_change_rate: "File Rename Velocity / sec",
+  suspicious_ext_rate: "Suspicious Extension Rate (.locked/.enc)",
+  file_op_rate: "Filesystem Operation Rate / sec",
+  touched_file_count: "Distinct Touched File Count",
+  io_bytes_per_s: "Process I/O Throughput (bytes/s)",
+  cpu_percent: "Process CPU Utilization (%)",
+  children_spawned: "Spawned Child Process Fan-Out",
+};
+
 function severityBadge(sev: string = "medium") {
   switch (sev) {
     case "critical":
@@ -81,6 +112,71 @@ function MinimalDashboard() {
   const qc = useQueryClient();
   const [activeTab, setActiveTab] = useState("monitor");
   const [openReportId, setOpenReportId] = useState<string | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [liveMitigationNotice, setLiveMitigationNotice] = useState<{
+    pid: number;
+    timeMs: number;
+    reason: string;
+  } | null>(null);
+  const [iocScanResult, setIocScanResult] = useState<IoCScanResult | null>(null);
+  const [alertFeedback, setAlertFeedback] = useState<Record<string, "true_positive" | "false_positive">>({});
+
+  // Real-time WebSocket stream for sub-second SOC updates
+  useEffect(() => {
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+
+    const connect = () => {
+      if (disposed) return;
+      try {
+        ws = new WebSocket(getWebSocketUrl());
+        ws.onopen = () => setWsConnected(true);
+        ws.onclose = () => {
+          setWsConnected(false);
+          if (!disposed) {
+            reconnectTimer = setTimeout(connect, 3000);
+          }
+        };
+        ws.onerror = () => {
+          setWsConnected(false);
+        };
+        ws.onmessage = (evt) => {
+          try {
+            const msg = JSON.parse(evt.data);
+            if (msg.channel === "alerts") {
+              qc.invalidateQueries({ queryKey: ["alerts"] });
+              qc.invalidateQueries({ queryKey: ["status"] });
+            } else if (msg.channel === "mitigation") {
+              qc.invalidateQueries({ queryKey: ["status"] });
+              if (msg.payload?.target_pid) {
+                setLiveMitigationNotice({
+                  pid: msg.payload.target_pid,
+                  timeMs: msg.payload.execution_time_ms ?? 0,
+                  reason: msg.payload.trigger_reason ?? "Critical behavioral threshold exceeded",
+                });
+              }
+            } else if (msg.channel === "scans") {
+              qc.invalidateQueries({ queryKey: ["scans"] });
+            } else if (msg.channel === "system" && msg.event_type === "model_promoted") {
+              qc.invalidateQueries({ queryKey: ["modelMeta"] });
+            }
+          } catch {
+            // ignore malformed heartbeat frames
+          }
+        };
+      } catch {
+        setWsConnected(false);
+      }
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (ws) ws.close();
+    };
+  }, [qc]);
 
   // Core real-time telemetry queries
   const status = useQuery({
@@ -113,6 +209,28 @@ function MinimalDashboard() {
     staleTime: 60000,
   });
 
+  const feedbackQuery = useQuery({
+    queryKey: ["feedback"],
+    queryFn: fetchFeedback,
+    staleTime: 10000,
+  });
+
+  const [selectedTable, setSelectedTable] = useState<string>("alerts");
+  const [dbSearch, setDbSearch] = useState<string>("");
+
+  const dbOverview = useQuery({
+    queryKey: ["dbOverview"],
+    queryFn: fetchDatabaseOverview,
+    refetchInterval: activeTab === "database" ? 3000 : 20000,
+  });
+
+  const dbTableData = useQuery({
+    queryKey: ["dbTable", selectedTable, dbSearch],
+    queryFn: () => fetchDatabaseTable(selectedTable, dbSearch),
+    enabled: activeTab === "database" && !!selectedTable,
+    refetchInterval: activeTab === "database" ? 3000 : false,
+  });
+
   const runMutation = useMutation({
     mutationFn: startRun,
     onSuccess: () => {
@@ -126,6 +244,31 @@ function MinimalDashboard() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["modelMeta"] });
       qc.invalidateQueries({ queryKey: ["status"] });
+      qc.invalidateQueries({ queryKey: ["feedback"] });
+    },
+  });
+
+  const iocScanMutation = useMutation({
+    mutationFn: runIoCScan,
+    onSuccess: (res) => {
+      setIocScanResult(res);
+      qc.invalidateQueries({ queryKey: ["status"] });
+    },
+  });
+
+  const alertFeedbackMutation = useMutation({
+    mutationFn: (vars: { alertId: string; label: "true_positive" | "false_positive" }) =>
+      submitAnalystFeedback({
+        target_type: "alert",
+        target_id: vars.alertId,
+        label: vars.label,
+        analyst_name: "soc_presenter",
+        notes: "Triaged live from SOC Telemetry panel",
+      }),
+    onSuccess: (_, vars) => {
+      setAlertFeedback((prev) => ({ ...prev, [vars.alertId]: vars.label }));
+      qc.invalidateQueries({ queryKey: ["feedback"] });
+      qc.invalidateQueries({ queryKey: ["dbOverview"] });
     },
   });
 
@@ -174,6 +317,12 @@ function MinimalDashboard() {
 
           {/* Center/Right: Status pill & Quick Controls */}
           <div className="flex items-center gap-3">
+            <div className="hidden md:flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/90 px-2.5 py-1 font-mono text-[10px]">
+              <Wifi className={cn("h-3 w-3", wsConnected ? "text-cyan-400" : "text-slate-500")} />
+              <span className={wsConnected ? "text-cyan-300" : "text-slate-500"}>
+                {wsConnected ? "WS LIVE" : "POLLING"}
+              </span>
+            </div>
             <div className="hidden sm:flex items-center gap-2 rounded-full border border-slate-800 bg-slate-900/90 px-3 py-1 text-xs">
               <span
                 className={cn(
@@ -379,7 +528,7 @@ function MinimalDashboard() {
 
         {/* 3. Simple Tabbed Workspace: Everything focused and uncluttered */}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-          <TabsList className="grid w-full grid-cols-4 bg-slate-900 border border-slate-800 p-1 rounded-xl">
+          <TabsList className="grid w-full grid-cols-2 md:grid-cols-5 bg-slate-900 border border-slate-800 p-1 rounded-xl">
             <TabsTrigger
               value="monitor"
               className="gap-2 text-xs data-[state=active]:bg-slate-800 data-[state=active]:text-cyan-400 font-medium cursor-pointer"
@@ -408,10 +557,125 @@ function MinimalDashboard() {
               <Cpu className="h-3.5 w-3.5" />
               Model & Engine
             </TabsTrigger>
+            <TabsTrigger
+              value="database"
+              className="gap-2 text-xs data-[state=active]:bg-slate-800 data-[state=active]:text-cyan-400 font-medium cursor-pointer col-span-2 md:col-span-1"
+            >
+              <Database className="h-3.5 w-3.5 text-cyan-400" />
+              Database (edr_storage.db)
+            </TabsTrigger>
           </TabsList>
 
           {/* TAB 1: Live Telemetry & Active Alerts */}
           <TabsContent value="monitor" className="space-y-4 focus-visible:outline-none">
+            {liveMitigationNotice && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs">
+                <div className="flex items-center gap-2 font-mono text-emerald-300">
+                  <ShieldOff className="h-4 w-4 text-emerald-400 shrink-0" />
+                  <span>
+                    <strong>ACTIVE CONTAINMENT EXECUTED:</strong> Process tree PID{" "}
+                    {liveMitigationNotice.pid} suspended &amp; terminated in{" "}
+                    {liveMitigationNotice.timeMs.toFixed(1)} ms
+                  </span>
+                </div>
+                <button
+                  onClick={() => setLiveMitigationNotice(null)}
+                  className="font-mono text-[10px] text-emerald-400 hover:underline cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {/* Proactive Defense Telemetry Strip */}
+            <div className="grid gap-3 md:grid-cols-3">
+              <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[11px] uppercase tracking-wider text-slate-400">
+                    Canary Bait Tripwires
+                  </span>
+                  <Radar className="h-4 w-4 text-cyan-400" />
+                </div>
+                <div className="mt-2 flex items-baseline justify-between">
+                  <span className="font-mono text-lg font-bold text-slate-100">
+                    {s?.security?.canariesArmed ?? 0} Armed
+                  </span>
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      "font-mono text-[10px]",
+                      (s?.security?.canariesTripped ?? 0) > 0
+                        ? "border-red-500/50 bg-red-500/15 text-red-400"
+                        : "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
+                    )}
+                  >
+                    {(s?.security?.canariesTripped ?? 0) > 0
+                      ? `${s?.security?.canariesTripped} TRIPPED`
+                      : "0 Tripped"}
+                  </Badge>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  SHA-256 decoy traps armed automatically during sandbox runs
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[11px] uppercase tracking-wider text-slate-400">
+                    Pre-Encryption IoC Auditor
+                  </span>
+                  <Crosshair className="h-4 w-4 text-amber-400" />
+                </div>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <span className="font-mono text-sm font-bold text-slate-100">
+                    {s?.security?.iocRulesCount ?? 7} MITRE Rules
+                    {iocScanResult ? ` · ${iocScanResult.detectionsCount} hits` : ""}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={iocScanMutation.isPending}
+                    onClick={() => iocScanMutation.mutate()}
+                    className="h-7 border-slate-700 bg-slate-950 px-2.5 text-[11px] text-cyan-300 hover:bg-slate-800 cursor-pointer"
+                  >
+                    {iocScanMutation.isPending ? "Auditing..." : "Run Host Scan"}
+                  </Button>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500 truncate">
+                  {iocScanResult
+                    ? `Last audited at ${iocScanResult.scannedAt} (T1490, T1070.001, T1489)`
+                    : "Audits vssadmin, bcdedit, wbadmin & wevtutil command vectors"}
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[11px] uppercase tracking-wider text-slate-400">
+                    Active Process Mitigation
+                  </span>
+                  <ShieldOff className="h-4 w-4 text-rose-400" />
+                </div>
+                <div className="mt-2 flex items-baseline justify-between">
+                  <span className="font-mono text-lg font-bold text-slate-100">
+                    {s?.security?.mitigationsCount ?? 0} Contained
+                  </span>
+                  {s?.security?.lastMitigation && (
+                    <Badge
+                      variant="outline"
+                      className="border-emerald-500/40 bg-emerald-500/10 text-emerald-400 font-mono text-[10px]"
+                    >
+                      {s.security.lastMitigation.execution_time_ms.toFixed(1)} ms
+                    </Badge>
+                  )}
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500 truncate">
+                  {s?.security?.lastMitigation
+                    ? `Last neutralized PID ${s.security.lastMitigation.target_pid} (Suspend + Kill)`
+                    : "Auto-triggers recursive suspend + terminate at risk >= 0.85"}
+                </p>
+              </div>
+            </div>
+
             <div className="grid gap-4 lg:grid-cols-2">
               {/* Active Alerts Panel */}
               <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-5">
@@ -463,6 +727,43 @@ function MinimalDashboard() {
                             </li>
                           ))}
                         </ul>
+                        <div className="mt-2.5 flex items-center justify-end gap-1.5 border-t border-white/10 pt-2">
+                          <span className="mr-auto font-mono text-[10px] opacity-70">
+                            {a.createdAt}
+                          </span>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={alertFeedbackMutation.isPending}
+                            onClick={() =>
+                              alertFeedbackMutation.mutate({ alertId: a.id, label: "true_positive" })
+                            }
+                            className={cn(
+                              "h-6 px-2 text-[10px] font-mono border-white/15 bg-slate-950/60 hover:bg-rose-500/20 cursor-pointer",
+                              alertFeedback[a.id] === "true_positive" &&
+                                "border-rose-400 bg-rose-500/25 text-rose-200"
+                            )}
+                          >
+                            <ThumbsUp className="mr-1 h-2.5 w-2.5" />
+                            TP
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={alertFeedbackMutation.isPending}
+                            onClick={() =>
+                              alertFeedbackMutation.mutate({ alertId: a.id, label: "false_positive" })
+                            }
+                            className={cn(
+                              "h-6 px-2 text-[10px] font-mono border-white/15 bg-slate-950/60 hover:bg-emerald-500/20 cursor-pointer",
+                              alertFeedback[a.id] === "false_positive" &&
+                                "border-emerald-400 bg-emerald-500/25 text-emerald-200"
+                            )}
+                          >
+                            <ThumbsDown className="mr-1 h-2.5 w-2.5" />
+                            FP
+                          </Button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -533,7 +834,7 @@ function MinimalDashboard() {
                   Streaming Shannon Entropy & Magic Byte Inspector
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  Upload or drop binary files to calculate $O(1)$ memory 256-bin entropy and MITRE ATT&CK taxonomy.
+                  Upload or drop binary files to calculate O(1) memory 256-bin entropy and MITRE ATT&amp;CK taxonomy.
                 </p>
               </div>
               <FileScanner />
@@ -665,23 +966,32 @@ function MinimalDashboard() {
                 </div>
 
                 <div className="rounded-lg border border-slate-800 bg-slate-950 p-4">
-                  <p className="font-mono text-xs uppercase text-slate-400 mb-2">Key Feature Weights</p>
+                  <p className="font-mono text-xs uppercase text-slate-400 mb-2">
+                    Live Model Feature Importances
+                  </p>
                   <div className="space-y-2 text-xs font-mono">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-300">Mean Shannon Entropy (bits/byte)</span>
-                      <span className="text-cyan-400">0.342</span>
-                    </div>
-                    <Progress value={34} className="h-1.5 bg-slate-800 [&>div]:bg-cyan-400" />
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="text-slate-300">File Rename Velocity / min</span>
-                      <span className="text-cyan-400">0.285</span>
-                    </div>
-                    <Progress value={28} className="h-1.5 bg-slate-800 [&>div]:bg-cyan-400" />
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="text-slate-300">Extension Alteration (.locked, .enc)</span>
-                      <span className="text-cyan-400">0.210</span>
-                    </div>
-                    <Progress value={21} className="h-1.5 bg-slate-800 [&>div]:bg-cyan-400" />
+                    {Object.entries(modelMeta.data?.model.feature_importance ?? {})
+                      .sort(([, a], [, b]) => b - a)
+                      .slice(0, 5)
+                      .map(([feat, weight]) => (
+                        <div key={feat} className="space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-300">
+                              {FEATURE_LABELS[feat] || feat}
+                            </span>
+                            <span className="text-cyan-400 tabular-nums">
+                              {weight.toFixed(3)}
+                            </span>
+                          </div>
+                          <Progress
+                            value={Math.min(100, Math.round(weight * 100))}
+                            className="h-1.5 bg-slate-800 [&>div]:bg-cyan-400"
+                          />
+                        </div>
+                      ))}
+                    {Object.keys(modelMeta.data?.model.feature_importance ?? {}).length === 0 && (
+                      <p className="text-slate-500">Loading feature importance weights...</p>
+                    )}
                   </div>
                 </div>
               </div>
@@ -697,14 +1007,26 @@ function MinimalDashboard() {
                 </div>
 
                 <div className="space-y-3 my-4">
-                  <div className="rounded border border-slate-800 bg-slate-950 p-2.5 text-xs font-mono text-slate-400">
+                  <div className="rounded border border-slate-800 bg-slate-950 p-2.5 text-xs font-mono text-slate-400 space-y-1">
                     <div className="flex justify-between">
                       <span>Training Set:</span>
                       <span className="text-slate-200">
-                        {modelMeta.data?.model.train_samples ?? 1500} vectors
+                        {modelMeta.data?.model.train_samples ?? "—"} vectors
                       </span>
                     </div>
-                    <div className="flex justify-between mt-1">
+                    <div className="flex justify-between">
+                      <span>Analyst Feedback Pool:</span>
+                      <span className="text-cyan-300">
+                        {feedbackQuery.data?.count ?? 0} labeled
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>In Active Model:</span>
+                      <span className="text-slate-200">
+                        {modelMeta.data?.model.feedback_samples_included ?? 0} feedback
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
                       <span>Hot-Reload:</span>
                       <span className="text-emerald-400">Enabled</span>
                     </div>
@@ -720,6 +1042,295 @@ function MinimalDashboard() {
                   <Sparkles className="mr-1.5 h-3.5 w-3.5 text-cyan-400" />
                   {retrainMutation.isPending ? "Retraining Weights..." : "Trigger Model Retrain"}
                 </Button>
+              </div>
+            </div>
+          </TabsContent>
+
+          {/* TAB 5: Live Database Explorer (edr_storage.db) */}
+          <TabsContent value="database" className="space-y-4 focus-visible:outline-none">
+            {/* Database Meta Overview Cards */}
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+                <div className="flex items-center justify-between text-slate-400 text-xs font-mono">
+                  <span>DATABASE FILE</span>
+                  <Database className="h-4 w-4 text-cyan-400" />
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <span className="font-mono text-base font-semibold text-slate-100">
+                    edr_storage.db
+                  </span>
+                  <Badge variant="outline" className="border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-[10px]">
+                    LIVE
+                  </Badge>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500 truncate font-mono">
+                  {dbOverview.data?.engine || "SQLite 3 (aiosqlite / SQLAlchemy)"}
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+                <div className="flex items-center justify-between text-slate-400 text-xs font-mono">
+                  <span>STORAGE ON DISK</span>
+                  <HardDrive className="h-4 w-4 text-purple-400" />
+                </div>
+                <div className="mt-2 font-mono text-base font-semibold text-slate-100">
+                  {dbOverview.data?.file_size_bytes
+                    ? `${(dbOverview.data.file_size_bytes / 1024).toFixed(1)} KB`
+                    : "—"}
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Zero-overhead local WAL journaling
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+                <div className="flex items-center justify-between text-slate-400 text-xs font-mono">
+                  <span>REGISTERED TABLES</span>
+                  <TableIcon className="h-4 w-4 text-blue-400" />
+                </div>
+                <div className="mt-2 font-mono text-base font-semibold text-slate-100">
+                  {dbOverview.data?.total_tables ?? "—"} Tables
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Relational schemas in SQLite & Postgres
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-4">
+                <div className="flex items-center justify-between text-slate-400 text-xs font-mono">
+                  <span>PERSISTED RECORDS</span>
+                  <Activity className="h-4 w-4 text-amber-400" />
+                </div>
+                <div className="mt-2 font-mono text-base font-semibold text-slate-100">
+                  {dbOverview.data?.total_records ?? "—"} Rows
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Alerts, telemetry, feedback & reports
+                </p>
+              </div>
+            </div>
+
+            {/* Table Selection & Interactive Browser */}
+            <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800/70">
+                {/* Table selector chips */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(dbOverview.data?.tables || [
+                    { name: "alerts", count: 6 },
+                    { name: "incident_reports", count: 6 },
+                    { name: "scans", count: 6 },
+                    { name: "analyst_feedback", count: 10 },
+                    { name: "agents", count: 3 },
+                    { name: "telemetry_events", count: 0 },
+                  ]).map((tbl) => {
+                    const isSelected = selectedTable === tbl.name;
+                    return (
+                      <button
+                        key={tbl.name}
+                        onClick={() => {
+                          setSelectedTable(tbl.name);
+                          setDbSearch("");
+                        }}
+                        className={cn(
+                          "px-3 py-1.5 rounded-lg text-xs font-mono transition-all flex items-center gap-2 cursor-pointer border",
+                          isSelected
+                            ? "bg-cyan-950/80 text-cyan-300 border-cyan-500/50 shadow-sm shadow-cyan-950"
+                            : "bg-slate-950/60 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700"
+                        )}
+                      >
+                        <span>{tbl.name}</span>
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "px-1.5 py-0 text-[10px] font-mono border-0",
+                            isSelected
+                              ? "bg-cyan-500/20 text-cyan-300"
+                              : "bg-slate-800 text-slate-400"
+                          )}
+                        >
+                          {tbl.count}
+                        </Badge>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Toolbar: Search, Refresh, Export */}
+                <div className="flex items-center gap-2">
+                  <div className="relative">
+                    <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
+                    <input
+                      type="text"
+                      placeholder={`Search ${selectedTable}...`}
+                      value={dbSearch}
+                      onChange={(e) => setDbSearch(e.target.value)}
+                      className="h-8 w-48 rounded-lg bg-slate-950 border border-slate-800 pl-8 pr-3 text-xs text-slate-200 placeholder-slate-500 focus:border-cyan-500 focus:outline-none font-mono"
+                    />
+                  </div>
+
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 gap-1.5 border-slate-800 bg-slate-950 text-xs text-slate-300 hover:bg-slate-800"
+                    onClick={() => {
+                      qc.invalidateQueries({ queryKey: ["dbOverview"] });
+                      qc.invalidateQueries({ queryKey: ["dbTable"] });
+                    }}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Refresh
+                  </Button>
+
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 gap-1.5 border-slate-800 bg-slate-950 text-xs text-slate-300 hover:bg-slate-800"
+                    onClick={() => {
+                      if (!dbTableData.data?.rows) return;
+                      const blob = new Blob(
+                        [JSON.stringify(dbTableData.data.rows, null, 2)],
+                        { type: "application/json" }
+                      );
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `edr_storage_${selectedTable}.json`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export
+                  </Button>
+                </div>
+              </div>
+
+              {/* Data Grid */}
+              <div className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950 max-h-[480px]">
+                {dbTableData.isLoading ? (
+                  <div className="py-12 text-center text-xs text-slate-500 font-mono">
+                    Loading records from edr_storage.db...
+                  </div>
+                ) : !dbTableData.data?.rows || dbTableData.data.rows.length === 0 ? (
+                  <div className="py-12 text-center space-y-2">
+                    <Database className="mx-auto h-8 w-8 text-slate-600" />
+                    <p className="text-xs text-slate-400 font-mono">
+                      No records found in table "{selectedTable}".
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      {selectedTable === "telemetry_events"
+                        ? "Raw streaming events are buffered in memory and persisted during active attack simulations."
+                        : "Trigger a simulation or triage action to populate this table."}
+                    </p>
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-800 bg-slate-900/90 text-slate-400 font-mono text-[11px] sticky top-0 z-10">
+                        {dbTableData.data.columns.map((col) => (
+                          <th key={col.name} className="px-3.5 py-2.5 whitespace-nowrap font-medium">
+                            <div className="flex items-center gap-1.5">
+                              <span>{col.name}</span>
+                              <span className="text-[9px] text-slate-600 font-normal">
+                                {col.type || "TEXT"}
+                              </span>
+                              {col.pk && (
+                                <span className="text-[9px] text-cyan-400 bg-cyan-950/60 px-1 rounded">
+                                  PK
+                                </span>
+                              )}
+                            </div>
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60 font-mono text-[11px]">
+                      {dbTableData.data.rows.map((row, idx) => (
+                        <tr
+                          key={idx}
+                          className="hover:bg-slate-900/40 transition-colors text-slate-300"
+                        >
+                          {dbTableData.data!.columns.map((col) => {
+                            const val = row[col.name];
+                            return (
+                              <td
+                                key={col.name}
+                                className="px-3.5 py-2.5 align-top whitespace-nowrap max-w-xs truncate"
+                              >
+                                {val === null || val === undefined ? (
+                                  <span className="text-slate-600 italic">null</span>
+                                ) : typeof val === "object" ? (
+                                  <span
+                                    title={JSON.stringify(val, null, 2)}
+                                    className="bg-slate-900 border border-slate-800 text-cyan-400 px-1.5 py-0.5 rounded text-[10px] cursor-help block truncate"
+                                  >
+                                    {Array.isArray(val)
+                                      ? `[${val.length} items]`
+                                      : `{${Object.keys(val).length} keys}`}
+                                  </span>
+                                ) : col.name === "severity" ? (
+                                  <Badge
+                                    variant="outline"
+                                    className={cn(
+                                      "capitalize text-[10px] px-1.5 py-0",
+                                      val === "critical"
+                                        ? "border-red-500/40 bg-red-500/10 text-red-400"
+                                        : val === "high"
+                                        ? "border-amber-500/40 bg-amber-500/10 text-amber-400"
+                                        : "border-slate-700 text-slate-400"
+                                    )}
+                                  >
+                                    {String(val)}
+                                  </Badge>
+                                ) : col.name === "verdict" || col.name === "label" ? (
+                                  <Badge
+                                    variant="outline"
+                                    className={cn(
+                                      "capitalize text-[10px] px-1.5 py-0",
+                                      val === "malicious" || val === "true_positive"
+                                        ? "border-rose-500/40 bg-rose-500/10 text-rose-400"
+                                        : "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
+                                    )}
+                                  >
+                                    {String(val)}
+                                  </Badge>
+                                ) : col.name.includes("score") && typeof val === "number" ? (
+                                  <span
+                                    className={cn(
+                                      "font-semibold",
+                                      val >= 0.6
+                                        ? "text-rose-400"
+                                        : val >= 0.3
+                                        ? "text-amber-400"
+                                        : "text-emerald-400"
+                                    )}
+                                  >
+                                    {val.toFixed(3)}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-300 select-all">
+                                    {String(val)}
+                                  </span>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-500 font-mono pt-1">
+                <span>
+                  Showing {dbTableData.data?.rows?.length ?? 0} of{" "}
+                  {dbTableData.data?.total_rows ?? 0} records in{" "}
+                  <strong className="text-slate-300">{selectedTable}</strong>
+                </span>
+                <span className="truncate">
+                  Local SQLite Source: {dbOverview.data?.absolute_path || "edr_storage.db"}
+                </span>
               </div>
             </div>
           </TabsContent>

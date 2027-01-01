@@ -138,6 +138,7 @@ class EDRAgent:
             self.channel = grpc.insecure_channel(
                 self.server_address,
                 options=[
+                    ("grpc.enable_http_proxy", 0),
                     ("grpc.max_receive_message_length", 32 * 1024 * 1024),
                     ("grpc.max_send_message_length", 32 * 1024 * 1024),
                 ],

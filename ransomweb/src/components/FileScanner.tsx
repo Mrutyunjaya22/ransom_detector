@@ -10,6 +10,8 @@ import {
   CheckCircle2,
   AlertOctagon,
   FileText,
+  ThumbsUp,
+  ThumbsDown,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -18,6 +20,7 @@ import {
   analyzeWithModel,
   fetchScans,
   scanFile,
+  submitAnalystFeedback,
   type AiAnalysis,
   type ScanResultItem,
 } from "@/lib/api";
@@ -54,8 +57,25 @@ export function FileScanner() {
   const [batch, setBatch] = useState<ScanResultItem[]>([]);
   const [analysis, setAnalysis] = useState<AiAnalysis | null>(null);
   const [autoTriage, setAutoTriage] = useState(true);
+  const [feedbackGiven, setFeedbackGiven] = useState<Record<string, "true_positive" | "false_positive">>({});
 
   const history = useQuery({ queryKey: ["scans"], queryFn: fetchScans });
+
+  const feedbackMutation = useMutation({
+    mutationFn: (vars: { scanId: string; label: "true_positive" | "false_positive" }) =>
+      submitAnalystFeedback({
+        target_type: "scan",
+        target_id: vars.scanId,
+        label: vars.label,
+        analyst_name: "soc_presenter",
+        notes: `Triaged scanned file via File Inspector`,
+      }),
+    onSuccess: (_, vars) => {
+      setFeedbackGiven((prev) => ({ ...prev, [vars.scanId]: vars.label }));
+      qc.invalidateQueries({ queryKey: ["feedback"] });
+      qc.invalidateQueries({ queryKey: ["dbOverview"] });
+    },
+  });
 
   const triage = useMutation({
     mutationFn: (r: ScanResultItem) =>
@@ -342,6 +362,39 @@ export function FileScanner() {
               <Download className="mr-1.5 h-3.5 w-3.5" />
               Export JSON
             </Button>
+
+            <div className="ml-auto flex items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={feedbackMutation.isPending}
+                onClick={() => feedbackMutation.mutate({ scanId: current.id, label: "true_positive" })}
+                className={cn(
+                  "h-8 text-xs border-slate-800 bg-slate-900 hover:bg-rose-500/10 hover:text-rose-400",
+                  feedbackGiven[current.id] === "true_positive"
+                    ? "border-rose-500/50 bg-rose-500/15 text-rose-300"
+                    : "text-slate-300"
+                )}
+              >
+                <ThumbsUp className="mr-1 h-3 w-3" />
+                Confirm Threat (TP)
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={feedbackMutation.isPending}
+                onClick={() => feedbackMutation.mutate({ scanId: current.id, label: "false_positive" })}
+                className={cn(
+                  "h-8 text-xs border-slate-800 bg-slate-900 hover:bg-emerald-500/10 hover:text-emerald-400",
+                  feedbackGiven[current.id] === "false_positive"
+                    ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                    : "text-slate-300"
+                )}
+              >
+                <ThumbsDown className="mr-1 h-3 w-3" />
+                False Positive (FP)
+              </Button>
+            </div>
           </div>
 
           {/* Automated AI Triage Box */}

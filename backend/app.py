@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 try:
     from backend.database import init_db
+    from backend.database_router import router as database_router
     from backend.mlops_router import router as mlops_router
     from backend.pipeline_service import pipeline_service
     from backend.repository import edr_repo
@@ -22,6 +23,7 @@ try:
     from backend.websocket_manager import router as websocket_router, ws_manager
 except ImportError:
     from database import init_db
+    from database_router import router as database_router
     from mlops_router import router as mlops_router
     from pipeline_service import pipeline_service
     from repository import edr_repo
@@ -66,6 +68,7 @@ app.add_middleware(
 app.include_router(scan_router)
 app.include_router(websocket_router)
 app.include_router(mlops_router)
+app.include_router(database_router)
 
 
 @app.get("/api/status")
@@ -161,6 +164,12 @@ def run(request: RunRequest):
         return pipeline_service.start_run(request.mode)
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/api/security/ioc-scan")
+def run_ioc_scan():
+    """Audits active host processes against pre-encryption MITRE ATT&CK IoC rules."""
+    return pipeline_service.run_ioc_scan(auto_mitigate=False)
 
 
 if __name__ == "__main__":
